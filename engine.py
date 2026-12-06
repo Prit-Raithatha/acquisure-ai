@@ -3,11 +3,11 @@ import pandas as pd
 N=np.nan
 def div(a,b):
     return a/b if np.isfinite(a) and np.isfinite(b) and b!=0 else N
-def calculate(i,b,c):
-    dates=sorted(set(i.columns)&set(b.columns)&set(c.columns))
+def calculate(i,b,c,normalized_tax=None):
+    dates=sorted(set(i.columns)&set(b.columns))
     def get(frame,d,*names):
         for n in names:
-            if n in frame.index:
+            if n in frame.index and d in frame.columns:
                 v=frame.loc[n,d]
                 if pd.notna(v): return float(v)
         return N
@@ -15,6 +15,25 @@ def calculate(i,b,c):
     for d in dates:
         I=lambda *n:get(i,d,*n); B=lambda *n:get(b,d,*n); C=lambda *n:get(c,d,*n)
         r=dict(revenue=I('TotalRevenue'),pat=I('NetIncome'),ebit=I('EBIT'),ebitda=I('EBITDA'),pbt=I('PretaxIncome'),gross=I('GrossProfit'),cogs=I('CostOfRevenue'),interest=I('InterestExpense'),assets=B('TotalAssets'),equity=B('StockholdersEquity'),ca=B('CurrentAssets'),cl=B('CurrentLiabilities'),cash=B('CashCashEquivalentsAndShortTermInvestments'),inventory=B('Inventory'),receivables=B('AccountsReceivable'),payables=B('AccountsPayable'),debt=B('TotalDebt'),liabilities=B('TotalLiabilitiesNetMinorityInterest'),ppe=B('NetPPE'),retained=B('RetainedEarnings'),ic=B('InvestedCapital'),cfo=C('OperatingCashFlow'),cfi=C('InvestingCashFlow'),capex=C('CapitalExpenditure'),dividends=C('CashDividendsPaid'),dep=C('DepreciationAndAmortization'),sga=I('SellingGeneralAndAdministration'),tax=I('TaxProvision'))
+        r['ebit_source']='Reported EBIT'
+        if not np.isfinite(r['ebit']):
+            r['ebit']=I('OperatingIncome','TotalOperatingIncomeAsReported')
+            r['ebit_source']='Operating income proxy'
+        if not np.isfinite(r['ebit']):
+            r['ebit']=r['pbt']+r['interest']
+            r['ebit_source']='Pretax income + interest expense proxy'
+        r['ic_source']='Reported invested capital'
+        if not np.isfinite(r['ic']):
+            r['ic']=r['debt']+r['equity']
+            r['ic_source']='Debt + stockholders equity (gross capital proxy)'
+        r['tax_rate']=div(r['tax'],r['pbt']) if r['pbt']>0 else N
+        r['tax_source']='Reported effective tax'
+        if not 0<=r['tax_rate']<=1:
+            r['tax_rate']=I('TaxRateForCalcs')
+            r['tax_source']='Yahoo TaxRateForCalcs'
+        if not 0<=r['tax_rate']<=1:
+            r['tax_rate']=normalized_tax if normalized_tax is not None and 0<=normalized_tax<=1 else N
+            r['tax_source']='User normalized tax assumption' if np.isfinite(r['tax_rate']) else 'Unavailable'
         r['date']=d; rows.append(r)
     if not rows:return pd.DataFrame(),pd.DataFrame()
     raw=pd.DataFrame(rows).set_index('date'); out=[]
@@ -22,9 +41,9 @@ def calculate(i,b,c):
         p=raw.iloc[j-1] if j else pd.Series(N,index=raw.columns)
         avg=lambda k:(x[k]+p[k])/2
         q=div
-        tax=q(x.tax,x.pbt) if x.pbt>0 else N
+        tax=x.tax_rate
         nopat=x.ebit*(1-tax) if 0<=tax<=1 else N
-        prevtax=q(p.tax,p.pbt) if p.pbt>0 else N
+        prevtax=p.tax_rate
         pn=p.ebit*(1-prevtax) if 0<=prevtax<=1 else N
         noa=x.assets-x.cash-(x.liabilities-x.debt); pnoa=p.assets-p.cash-(p.liabilities-p.debt)
         wc=x.ca-x.cl
@@ -34,6 +53,14 @@ def calculate(i,b,c):
         ltd=get(b,d,'LongTermDebt'); pltd=get(b,dates[j-1],'LongTermDebt') if j else N
         lvgi=q(q(x.cl+ltd,x.assets),q(p.cl+pltd,p.assets))
         m.update({'DSRI':dsri,'GMI':gmi,'AQI':aqi,'SGI':sgi,'DEPI':depi,'SGAI':sgai,'LVGI':lvgi,'TATA':tata,'Beneish M (proxy inputs)':-4.84+.92*dsri+.528*gmi+.404*aqi+.892*sgi+.115*depi-.172*sgai+4.679*tata-.327*lvgi})
+        same_basis=j>0 and x.ic_source==p.ic_source and x.ebit_source==p.ebit_source and x.tax_source==p.tax_source and 300<=(d-raw.index[j-1]).days<=430
+        denom=avg('ic') if same_basis and x.ic>0 and p.ic>0 else N
+        m['ROIC %']=100*q(nopat,denom)
+        m['ROIC ending capital proxy %']=100*q(nopat,x.ic) if x.ic>0 else N
+        m['ROIIC %']=100*q(nopat-pn,x.ic-p.ic) if same_basis and x.ic>0 and p.ic>0 and x.ic!=p.ic else N
+        raw.loc[d,'nopat']=nopat
+        raw.loc[d,'roic_denominator']=denom
+        raw.loc[d,'roic_diagnostic']='; '.join([reason for condition,reason in [(not np.isfinite(x.ebit),'EBIT unavailable'),(not np.isfinite(tax),'Tax rate unavailable'),(not np.isfinite(x.ic) or x.ic<=0,'Positive invested capital unavailable'),(not same_basis,'Prior comparable period or calculation basis unavailable'),(same_basis and not np.isfinite(denom),'Average positive capital unavailable')] if condition]) or 'Calculated; verify comparability against filings'
         out.append(m)
     return raw,pd.DataFrame(out,index=raw.index)
 def contradictions(raw,m):
