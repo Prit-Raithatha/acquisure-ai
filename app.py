@@ -125,6 +125,33 @@ def delta(k):
     return f'{a[k]-m.iloc[-2][k]:+.2f} vs prior FY'
 def jump(label,destination):
     st.button(label,on_click=navigate,args=(destination,),use_container_width=True,key='jump_'+destination)
+def contradiction_panel():
+    st.subheader('🚨 Financial contradictions | priority alerts')
+    active=flags[flags.Status=='Flag']
+    unavailable=flags[flags.Status=='Unavailable']
+    st.caption(f'{len(active)} triggered · {len(unavailable)} unavailable · {len(flags)} contradiction rules evaluated or attempted')
+    evidence={
+        'Profit vs cash':['Net income','Operating cash flow'],
+        'Growth vs collections':['Revenue growth %','Receivable growth %'],
+        'Liquidity vs cash':['Current ratio','OCF ratio'],
+        'ROE vs leverage':['ROE %','ROIC %','Equity multiplier']}
+    if active.empty:
+        st.info('No contradiction triggered by available evidence. This does not establish financial integrity.')
+    for _,r in active.iterrows():
+        with st.container(border=True):
+            st.error('CONTRADICTION DETECTED · '+r.Signal)
+            names=evidence.get(r.Signal,[])
+            cols=st.columns(max(1,len(names)))
+            for col,k in zip(cols,names):
+                series=raw['pat']/1e6 if k=='Net income' else raw['cfo']/1e6 if k=='Operating cash flow' else m[k]
+                latest=series.iloc[-1]; prior=series.iloc[-2] if len(series)>1 else np.nan
+                col.metric(k+(' (millions)' if k in ['Net income','Operating cash flow'] else ''),fmt(latest),fmt(latest-prior) if pd.notna(prior) else None,delta_color='off')
+                col.caption('Prior FY: '+fmt(prior))
+            st.markdown('**Required investigation:** '+r.Investigation)
+    if not unavailable.empty:
+        with st.expander('Contradictions requiring missing evidence'):
+            st.dataframe(unavailable,hide_index=True,use_container_width=True)
+    st.caption('Contradictions are investigation signals, not proof of manipulation. Check reporting comparability.')
 if page==pages[0]:
     st.header('Executive Decision Centre')
     valid=int(flags.Status.isin(['Flag','Clear']).sum());hits=int((flags.Status=='Flag').sum())
@@ -144,6 +171,8 @@ if page==pages[0]:
     if not top.empty:
         st.markdown('**Top decision drivers**')
         for _,r in top.head(3).iterrows():st.write('• '+r.Signal+' — '+r.Action)
+    contradiction_panel()
+    st.button('Investigate all contradictions →',key='priority_contradictions',on_click=navigate,args=(pages[1],),type='primary',use_container_width=True)
     st.subheader('Risk map | where to investigate')
     st.caption('Red = review trigger · Teal = no trigger · Grey = unavailable. No trigger does not establish safety.')
     risk=queue.groupby(['Dimension','Status']).size().unstack(fill_value=0).reindex(columns=['Review','No trigger','Unavailable'],fill_value=0)
@@ -177,7 +206,7 @@ if page==pages[0]:
         st.line_chart(m[['Net margin %','ROIC %','Revenue growth %']],color=['#38bdf8','#2dd4bf','#fbbf24'])
         st.caption('Annual percentages; missing observations remain missing.')
     st.subheader('Priority investigation queue')
-    st.dataframe(queue.sort_values(['Status','Weight'],key=lambda v:v.map({'Review':0,'Unavailable':1,'No trigger':2}) if v.name=='Status' else -v),hide_index=True,use_container_width=True)
+    st.dataframe(queue.sort_values(['Status','Weight'],key=lambda v:v.map({'Review':0,'Unavailable':1,'No trigger':2}) if v.name=='Status' else -v).style.apply(lambda row:['background-color: #7f1d1d; color: #ffffff' if row.Status=='Review' else 'background-color: #475569; color: #ffffff' if row.Status=='Unavailable' else '' for _ in row],axis=1),hide_index=True,use_container_width=True)
     st.caption('Thresholds are heuristic screening triggers, not industry-adjusted conclusions. Weighted liquidity assumes 80% receivables, 40% inventory and zero other current assets.')
     if pd.isna(a['ROIC %']):st.info('ROIC unavailable: '+str(x.roic_diagnostic)+' | Ending capital proxy: '+fmt(a['ROIC ending capital proxy %'],'%'))
     st.subheader('Market intelligence')
@@ -211,6 +240,7 @@ if page==pages[0]:
     memo='AcquiSure due diligence brief\\n'+symbol+' | '+str(m.index[-1].date())+'\\nRetrieved '+stamp+'\\nScreening index '+fmt(index,'%')+' | Coverage '+fmt(coverage_weight,'%')+'\\n'+queue.to_csv(index=False)+'\\nScenario equity (crore): '+fmt(val)+'\\nVerify filings and assumptions before any decision.'
     st.download_button('Download decision brief',memo,'decision_brief.txt')
 if page==pages[1]:
+    contradiction_panel()
     st.subheader('Explainable financial screening');st.dataframe(queue,hide_index=True,use_container_width=True)
     st.metric('Weighted screening index',fmt(index,'%'));st.caption('Weighted coverage '+fmt(coverage_weight,'%')+'; unvalidated heuristic.')
     st.subheader('Original contradiction rules');st.dataframe(flags,hide_index=True,use_container_width=True)
