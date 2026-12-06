@@ -308,21 +308,25 @@ if page==pages[7]:
     st.info('Compare fiscal dates, business models and accounting policies before interpreting peer gaps.')
     st.subheader('Cross-company ratio benchmarking')
     st.caption('Latest available annual period for each company; periods may differ. Dimensionless ratios only. Compare similar industries and accounting policies.')
-    keys=['Current ratio','OCF ratio','Cash conversion %','Sloan %','ROE %','ROIC %','ROIIC %','CCC days','Debt/equity','Interest coverage','Springate','Zmijewski']
-    rows=[{'Ticker':symbol,'Fiscal period':str(m.index[-1].date()),**a[keys].to_dict()}]
+    keys=['Current ratio','OCF ratio','Cash conversion %','Sloan %','ROE %','ROIC %','ROIIC %','CCC days','Debt/equity','Interest coverage','Net debt/EBITDA','Springate','Zmijewski']
+    rows=[{'Ticker':symbol,'Fiscal period':str(m.index[-1].date()),**a.reindex(keys).to_dict()}]
     for ticker in selected_peers:
         if ticker==symbol:continue
         with st.spinner('Loading '+ticker):
-            pi,pb,pc,ph,pinfo,pe,ps=load(ticker)
-            pr,pm=calculate(pi,pb,pc,tax_assumption)
+            try:
+                pi,pb,pc,ph,pinfo,pe,ps=load(ticker)
+                pr,pm=calculate(pi,pb,pc,tax_assumption)
+            except Exception:
+                st.warning(ticker+': financial data could not be processed; excluded.');continue
         if pm.empty or pinfo.get('sector')=='Financial Services':
             st.warning(ticker+': unavailable or financial institution; excluded.');continue
-        rows.append({'Ticker':ticker,'Fiscal period':str(pm.index[-1].date()),**pm.iloc[-1][keys].to_dict()})
+        rows.append({'Ticker':ticker,'Fiscal period':str(pm.index[-1].date()),**pm.iloc[-1].reindex(keys).to_dict()})
     comparison=pd.DataFrame(rows).set_index('Ticker')
     if len(comparison)>1:
         if comparison['Fiscal period'].nunique()>1:st.warning('Peer fiscal periods differ; comparisons may be affected by timing.')
         for k,lower in [('ROIC %',True),('Interest coverage',True),('Cash conversion %',True),('Net debt/EBITDA',False)]:
-            peers_valid=comparison[k].iloc[1:].dropna()
+            if k not in comparison.columns:continue
+            peers_valid=pd.to_numeric(comparison[k].iloc[1:],errors='coerce').replace([np.inf,-np.inf],np.nan).dropna()
             target_value=comparison[k].iloc[0]
             if pd.notna(target_value) and len(peers_valid)>=2:
                 median=peers_valid.median()
@@ -332,7 +336,9 @@ if page==pages[7]:
 
     st.dataframe(comparison,use_container_width=True)
     metric=st.selectbox('Compare metric',keys,key='peer_metric')
-    st.bar_chart(comparison[metric].dropna())
+    chart_values=pd.to_numeric(comparison[metric],errors='coerce').replace([np.inf,-np.inf],np.nan).dropna()
+    if chart_values.empty:st.info('No available values for this metric.')
+    else:st.bar_chart(chart_values)
     st.download_button('Download peer comparison',comparison.to_csv(),'peer_comparison.csv')
 
 
