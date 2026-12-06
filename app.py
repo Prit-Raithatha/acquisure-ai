@@ -52,6 +52,8 @@ with st.sidebar:
     if st.button('Clear peer list'):
         st.session_state['peers']=[];st.rerun()
     if st.button('Refresh source data'):st.cache_data.clear()
+    use_tax=st.checkbox('Allow normalized tax fallback',value=False)
+    tax_assumption=st.number_input('Normalized tax assumption (%)',min_value=0.,max_value=100.,value=25.,disabled=not use_tax)/100 if use_tax else None
     st.caption('Use .NS for NSE or .BO for BSE. Non-financial companies only.')
     if symbol:st.link_button('Yahoo Finance source','https://finance.yahoo.com/quote/'+symbol+'/')
 if not symbol:
@@ -62,12 +64,20 @@ with st.spinner('Retrieving reported financials and market history…'):
 st.caption('Retrieved UTC: '+stamp+' | Market data may be delayed; annual statements are not live.')
 for e in errors:st.warning(e)
 if not h.empty:st.line_chart(h['Close']);st.caption('Daily closing prices • '+str(h.index[-1]))
-raw,m=calculate(i,b,c)
+raw,m=calculate(i,b,c,tax_assumption)
 if m.empty:st.error('No aligned annual statements available. Try another ticker or refresh later. No synthetic fallback is used.');st.stop()
 if info.get('sector')=='Financial Services':st.warning('Models are not designed for financial institutions.');st.stop()
 st.subheader(info.get('longName',symbol));st.caption('Financial currency: '+str(info.get('financialCurrency','Unverified'))+' | Fiscal period: '+str(m.index[-1].date()))
 a=m.iloc[-1]; x=raw.iloc[-1]; flags=contradictions(raw,m)
 for col,k in zip(st.columns(4),['Current ratio','Cash conversion %','ROIC %','Sloan %']):col.metric(k,'N/A' if pd.isna(a[k]) else f'{a[k]:.2f}')
+if symbol in ('TMPV.NS','TMPV.BO','TATAMOTORS.NS','TATAMOTORS.BO'):
+    st.warning('Corporate restructuring: verify the reporting perimeter and comparable periods against company filings before interpreting ROIC or ROIIC.')
+with st.expander('ROIC calculation details',expanded=pd.isna(a['ROIC %'])):
+    st.write(str(x.roic_diagnostic))
+    st.dataframe(raw[['ebit','ebit_source','tax_rate','tax_source','nopat','ic','ic_source','roic_denominator','roic_diagnostic']],use_container_width=True)
+    st.caption('ROIC = NOPAT / average invested capital. Ending capital proxy is separately labelled and is not substituted for average-capital ROIC. Tax assumptions are optional and not reported facts.')
+    proxy=a['ROIC ending capital proxy %']
+    st.metric('Ending capital ROIC proxy','N/A' if pd.isna(proxy) else f'{proxy:.2f}%')
 tabs=st.tabs(['Contradictions','Ratio explorer','Liquidity lab','Forensic scores','Deal simulator','Evidence & exports','Peer comparison'])
 with tabs[0]:
     st.subheader('Financial contradiction engine');st.dataframe(flags,hide_index=True,use_container_width=True)
@@ -102,7 +112,7 @@ with tabs[6]:
         if ticker==symbol:continue
         with st.spinner('Loading '+ticker):
             pi,pb,pc,ph,pinfo,pe,ps=load(ticker)
-            pr,pm=calculate(pi,pb,pc)
+            pr,pm=calculate(pi,pb,pc,tax_assumption)
         if pm.empty or pinfo.get('sector')=='Financial Services':
             st.warning(ticker+': unavailable or financial institution; excluded.');continue
         rows.append({'Ticker':ticker,'Fiscal period':str(pm.index[-1].date()),**pm.iloc[-1][keys].to_dict()})
