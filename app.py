@@ -282,8 +282,44 @@ if page==pages[3]:
     else:st.warning('Insufficient or inconsistent current asset breakdown.')
     st.caption('Scenario assumptions only; not verified impairment. TACR and DIR require additional inputs.')
 if page==pages[4]:
+    st.header('Forensic intelligence | model alerts')
+    models=[
+        ('Beneish M (proxy inputs)',lambda v:v>-2.22,lambda v:False,'Above -2.22','Potential earnings manipulation signal; inspect accruals, receivables and accounting policies. Proxy inputs require verification.'),
+        ('Springate',lambda v:v<0.862,lambda v:False,'Below 0.862','Financial distress screening signal; examine liquidity, earnings and debt maturities.'),
+        ('Zmijewski',lambda v:v>0,lambda v:False,'Above 0','Financial distress screening signal; review leverage, profitability and liquidity.'),
+        ('Altman Z double prime (book equity)',lambda v:v<1.1,lambda v:1.1<=v<=2.6,'Below 1.1 distress; 1.1–2.6 grey zone','Review solvency and model applicability; confirm book equity and retained earnings.')]
+    statuses={}
+    cols=st.columns(2)
+    for j,(name,trigger,caution,threshold,action) in enumerate(models):
+        v=pd.to_numeric(a.get(name,np.nan),errors='coerce')
+        status='Unavailable' if not np.isfinite(v) else 'Review' if trigger(v) else 'Caution' if caution(v) else 'No trigger'
+        statuses[name]=status
+        with cols[j%2]:
+            with st.container(border=True):
+                st.metric(name,fmt(v))
+                st.caption('Screening threshold: '+threshold)
+                if status=='Review':st.error('RED FLAG | '+action)
+                elif status=='Caution':st.warning('GREY ZONE | '+action)
+                elif status=='Unavailable':st.info('N/A | Model output unavailable; do not infer safety.')
+                else:st.success('No model threshold triggered.')
+    st.caption('Latest available annual period. Models are screening tools, not fraud findings or calibrated default probabilities.')
+    st.subheader('Beneish component diagnostics')
+    components={'DSRI':'Receivables relative to sales','GMI':'Gross margin deterioration','AQI':'Asset quality change','SGI':'Sales growth','DEPI':'Depreciation rate change','SGAI':'SG&A relative to sales','LVGI':'Leverage change'}
+    for name,meaning in components.items():
+        v=pd.to_numeric(a.get(name,np.nan),errors='coerce')
+        if np.isfinite(v) and v>1:
+            st.warning(f'{name}: {v:.2f} | {meaning}. Above 1 indicates an increase in the defined index, not a standalone manipulation threshold; inspect the underlying inputs.')
+    tata=pd.to_numeric(a.get('TATA',np.nan),errors='coerce')
+    if np.isfinite(tata) and tata>0:st.warning(f'TATA: {tata:.3f} | Positive accruals; reconcile earnings and cash flow.')
     page_alerts(['Forensic','Earnings'])
-    keys=['Beneish M (proxy inputs)','Springate','Zmijewski','Altman Z double prime (book equity)','DSRI','GMI','AQI','SGI','DEPI','SGAI','LVGI','TATA'];st.dataframe(m[keys].T,use_container_width=True);st.caption('Screening models only. Beneish uses available Yahoo proxies; verify inputs against filings. Other course models are pending.')
+    keys=[name for name,_,_,_,_ in models]+list(components)+['TATA']
+    st.subheader('Historical forensic scores')
+    history=m.reindex(columns=keys).T
+    def forensic_style(row):
+        model=next((z for z in models if z[0]==row.name),None)
+        return ['background-color:#7f1d1d;color:white' if model and pd.notna(v) and np.isfinite(v) and model[1](v) else 'background-color:#854d0e;color:white' if model and pd.notna(v) and np.isfinite(v) and model[2](v) else '' for v in row]
+    st.dataframe(history.style.apply(forensic_style,axis=1),use_container_width=True)
+    st.caption('Red and amber cells identify historical threshold breaches. Beneish uses proxy inputs; other course models remain pending.')
 if page==pages[5]:
     page_alerts(['Debt','Capital'])
     st.subheader('Forensic valuation bridge');unit=1e7;st.caption('All amounts in crore of statement currency; user assumptions, not a fair value opinion.')
