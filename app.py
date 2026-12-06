@@ -176,7 +176,13 @@ if page==pages[0]:
     else:
         st.success('Decision gate: proceed to detailed diligence. No clearance or acquisition approval is implied.')
     st.caption('Rule-based triage, not a validated risk score, fraud finding or investment recommendation.')
-    for col,(label,value) in zip(st.columns(4),[('Review signals',f'{hits}/{valid}' if valid else 'N/A'),('Weighted rule coverage',fmt(coverage_weight,'%')),('Revenue growth',fmt(a['Revenue growth %'],'%')),('ROIC',fmt(a['ROIC %'],'%'))]):col.metric(label,value)
+    for col,(label,value) in zip(st.columns(4),[('Financial Red Flags',f'{hits}/{valid}' if valid else 'N/A'),('Weighted rule coverage',fmt(coverage_weight,'%')),('Revenue growth',fmt(a['Revenue growth %'],'%')),('ROIC',fmt(a['ROIC %'],'%'))]):
+        col.metric(label,value,help='Triggered screening rules divided by evaluable rules. Missing rules are excluded from the denominator. Flags require investigation and do not establish fraud.' if label=='Financial Red Flags' else None)
+    st.caption(f'Financial Red Flags: {hits} triggered · {valid-hits} no trigger · {len(queue)-valid} unavailable · {len(queue)} total rules.')
+    with st.expander('What do Financial Red Flags mean?'):
+        st.write('Each red flag represents a configured financial risk or contradiction requiring investigation. The denominator includes only rules with sufficient evidence. The weighted screening index is a separate measure of triggered rule weight, not a fraud probability.')
+        st.dataframe(queue[['Dimension','Signal','Status','Evidence','Action']],hide_index=True,use_container_width=True)
+    st.button('View all financial red flags',key='red_flags_detail',on_click=navigate,args=(pages[1],),use_container_width=True)
     st.caption('Weighted screening index: '+fmt(index,'%')+' of evaluable rule weight triggered. Unvalidated educational heuristic; includes risk screens and contradictions, not a fraud probability.')
     top=queue[queue.Status=='Review'].sort_values('Weight',ascending=False)
     if not top.empty:
