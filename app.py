@@ -4,8 +4,15 @@ import pandas as pd
 import numpy as np
 from datetime import datetime,timezone
 from engine import calculate,contradictions
+from decision import enrich,screen,summary,scenario
 st.set_page_config(page_title='AcquiSure AI',page_icon='🔎',layout='wide')
-st.title('AcquiSure AI | Financial reality intelligence')
+st.markdown("""<style>
+.block-container {padding-top:2rem;max-width:1500px;}
+[data-testid="stMetric"] {background:rgba(120,145,160,.07);border:1px solid rgba(140,160,180,.23);border-radius:12px;padding:12px;}
+[data-testid="stMetricValue"] {font-size:1.65rem;}
+h1,h2,h3 {letter-spacing:-.025em;}
+</style>""",unsafe_allow_html=True)
+st.title('AcquiSure AI | Acquisition intelligence')
 st.caption('M&A due diligence • Ratio-driven forensic screening • Educational research')
 @st.cache_data(ttl=900,show_spinner=False)
 def load(symbol):
@@ -32,7 +39,12 @@ def choose_company(label,key):
 with st.sidebar:
     st.header('Research workspace')
     candidate=choose_company('Acquisition target','target')
-    if st.button('Analyse selected company',disabled=not candidate):st.session_state['active_symbol']=candidate
+    if st.button('Analyse selected company',disabled=not candidate,type='primary'):
+        if candidate!=st.session_state.get('active_symbol'):
+            for k in list(st.session_state):
+                if k.startswith('deal_'):del st.session_state[k]
+        st.session_state['active_symbol']=candidate
+        st.session_state['navigation']='Executive Decision Centre'
     symbol=st.session_state.get('active_symbol','')
     if symbol:st.caption('Active target: '+symbol)
     st.divider()
@@ -68,7 +80,10 @@ raw,m=calculate(i,b,c,tax_assumption)
 if m.empty:st.error('No aligned annual statements available. Try another ticker or refresh later. No synthetic fallback is used.');st.stop()
 if info.get('sector')=='Financial Services':st.warning('Models are not designed for financial institutions.');st.stop()
 st.subheader(info.get('longName',symbol));st.caption('Financial currency: '+str(info.get('financialCurrency','Unverified'))+' | Fiscal period: '+str(m.index[-1].date()))
+m=enrich(raw,m)
 a=m.iloc[-1]; x=raw.iloc[-1]; flags=contradictions(raw,m)
+queue=screen(raw,m)
+index,coverage_weight=summary(queue)
 pages=['Executive Decision Centre','Contradictions','Ratio explorer','Liquidity lab','Forensic scores','Deal simulator','Evidence & exports','Peer comparison']
 def navigate(name):
     st.session_state['navigation']=name
@@ -90,21 +105,27 @@ if page==pages[0]:
     valid=int(flags.Status.isin(['Flag','Clear']).sum());hits=int((flags.Status=='Flag').sum())
     keys=['Current ratio','Cash conversion %','ROIC %','Sloan %','Interest coverage','Net debt/EBITDA','Springate','Zmijewski']
     coverage=int(a[keys].notna().sum())
+    hits=int((queue.Status=='Review').sum());valid=int((queue.Status!='Unavailable').sum())
     if hits or restructure:
         st.warning('Decision gate: enhanced due diligence before valuation or approval.')
-    elif valid<len(flags) or valid==0 or coverage<len(keys):
+    elif valid<len(queue) or valid==0 or coverage<len(keys):
         st.warning('Decision gate: obtain missing evidence before proceeding.')
     else:
         st.success('Decision gate: proceed to detailed diligence. No clearance or acquisition approval is implied.')
     st.caption('Rule-based triage, not a validated risk score, fraud finding or investment recommendation.')
-    for col,(label,value) in zip(st.columns(4),[('Contradictions',f'{hits}/{valid}' if valid else 'N/A'),('Core ratio coverage',f'{coverage}/{len(keys)}'),('Revenue growth',fmt(a['Revenue growth %'],'%')),('ROIC',fmt(a['ROIC %'],'%'))]):col.metric(label,value)
+    for col,(label,value) in zip(st.columns(4),[('Review signals',f'{hits}/{valid}' if valid else 'N/A'),('Weighted rule coverage',fmt(coverage_weight,'%')),('Revenue growth',fmt(a['Revenue growth %'],'%')),('ROIC',fmt(a['ROIC %'],'%'))]):col.metric(label,value)
+    st.caption('Weighted screening index: '+fmt(index,'%')+' of evaluable rule weight triggered. Unvalidated educational heuristic; includes risk screens and contradictions, not a fraud probability.')
+    top=queue[queue.Status=='Review'].sort_values('Weight',ascending=False)
+    if not top.empty:
+        st.markdown('**Top decision drivers**')
+        for _,r in top.head(3).iterrows():st.write('• '+r.Signal+' — '+r.Action)
     st.subheader('Financial snapshot')
-    currency=info.get('financialCurrency','Unverified')
+    currency=str(info.get('financialCurrency') or 'Unverified')
     st.caption('Amounts in millions of '+currency+'; latest available annual period.')
     for col,(label,v) in zip(st.columns(4),[('Revenue',x.revenue),('EBITDA',x.ebitda),('Net income',x.pat),('Operating cash flow',x.cfo)]):col.metric(label,fmt(v,scale=1e6))
     for col,(label,v) in zip(st.columns(4),[('Free cash flow',a['FCF']),('Total debt',x.debt),('Cash & short-term investments',x.cash),('Net debt proxy',x.debt-x.cash)]):col.metric(label,fmt(v,scale=1e6))
     st.subheader('Financial health | ratio scorecard')
-    groups={'Profitability & returns':['Net margin %','ROE %','ROIC %','ROIIC %'],'Liquidity & working capital':['Current ratio','Quick ratio','OCF ratio','CCC days'],'Earnings quality':['CFO/PAT','Cash conversion %','Sloan %','BS accrual %'],'Debt & forensic risk':['Debt/equity','Interest coverage','Net debt/EBITDA','Beneish M (proxy inputs)','Springate','Zmijewski']}
+    groups={'Profitability & returns':['Net margin %','ROE %','ROIC %','ROIIC %'],'Liquidity & working capital':['Current ratio','Quick ratio','OCF ratio','CCC days','Weighted current ratio (scenario)','Defensive interval proxy days'],'Earnings quality':['CFO/PAT','Cash conversion %','Sloan %','BS accrual %'],'Debt & forensic risk':['Debt/equity','Interest coverage','Net debt/EBITDA','Beneish M (proxy inputs)','Springate','Zmijewski','Altman Z double prime (book equity)']}
     cols=st.columns(2)
     for j,(group,metrics) in enumerate(groups.items()):
         with cols[j%2]:
@@ -126,13 +147,29 @@ if page==pages[0]:
         st.line_chart(m[['Net margin %','ROIC %','Revenue growth %']])
         st.caption('Annual percentages; missing observations remain missing.')
     st.subheader('Priority investigation queue')
-    if flags.empty:st.info('Insufficient historical data to evaluate contradictions.')
-    else:st.dataframe(flags.sort_values('Status',key=lambda v:v.map({'Flag':0,'Unavailable':1,'Clear':2})),hide_index=True,use_container_width=True)
+    st.dataframe(queue.sort_values(['Status','Weight'],key=lambda v:v.map({'Review':0,'Unavailable':1,'No trigger':2}) if v.name=='Status' else -v),hide_index=True,use_container_width=True)
+    st.caption('Thresholds are heuristic screening triggers, not industry-adjusted conclusions. Weighted liquidity assumes 80% receivables, 40% inventory and zero other current assets.')
     if pd.isna(a['ROIC %']):st.info('ROIC unavailable: '+str(x.roic_diagnostic)+' | Ending capital proxy: '+fmt(a['ROIC ending capital proxy %'],'%'))
+    st.subheader('Market intelligence')
+    for col,(label,v) in zip(st.columns(4),[('Market cap (quote currency millions)',info.get('marketCap')),('Trailing P/E',info.get('trailingPE')),('EV/EBITDA (provider)',info.get('enterpriseToEbitda')),('Price/book (provider)',info.get('priceToBook'))]):col.metric(label,fmt(v,scale=1e6 if label.startswith('Market cap') else 1))
+    st.caption('Provider multiples may use trailing periods rather than the annual statement date. Quote currency: '+str(info.get('currency') or 'Unverified'))
     with st.expander('Market price history'):
         if not h.empty:st.line_chart(h['Close']);st.caption('Daily closing prices • '+str(h.index[-1]))
         else:st.info('Market history unavailable.')
-    st.subheader('Deal readiness')
+    st.subheader('Deal readiness | indicative valuation')
+    unit=1e7
+    with st.expander('Set acquisition assumptions',expanded=True):
+        l,r=st.columns(2)
+        with l:
+            adj=st.number_input('EBITDA reduction (crore of statement currency)',min_value=0.,value=0.,key='deal_adj')
+            mult=st.number_input('Assumed EV/EBITDA',min_value=0.,value=8.,key='deal_mult')
+        with r:
+            extra=st.number_input('Additional debt-like liabilities (crore)',min_value=0.,value=0.,key='deal_extra')
+            ask=st.number_input('Seller asking price (crore; zero = unspecified)',min_value=0.,value=0.,key='deal_ask')
+    base=scenario(x.ebitda/unit,(x.debt-x.cash)/unit,0,mult,0)
+    val=scenario(x.ebitda/unit,(x.debt-x.cash)/unit,adj,mult,extra)
+    for col,(label,v) in zip(st.columns(3),[('Unadjusted scenario equity',base),('Adjusted scenario equity',val),('Asking price less adjusted equity',ask-val if ask>0 else np.nan)]):col.metric(label,fmt(v))
+    st.caption('Assumption-based scenarios only. No valuation if EBITDA is nonpositive or required inputs are missing. Net debt uses cash and short-term investments proxy.')
     st.write('Before a binding offer, reconcile flagged accounts, verify audited statements and reporting perimeter, assess debt-like items, and model acquisition price and financing.')
     st.caption('Valuation and debt capacity require analyst assumptions; no default transaction price is presented as a recommendation.')
     st.subheader('Explore the evidence')
@@ -141,8 +178,12 @@ if page==pages[0]:
     for j,(label,dest) in enumerate(destinations):
         with cols[j%3]:jump(label,dest)
     st.download_button('Download executive ratio snapshot',m.tail(2).T.to_csv(),'executive_ratios.csv')
+    memo='AcquiSure due diligence brief\\n'+symbol+' | '+str(m.index[-1].date())+'\\nRetrieved '+stamp+'\\nScreening index '+fmt(index,'%')+' | Coverage '+fmt(coverage_weight,'%')+'\\n'+queue.to_csv(index=False)+'\\nScenario equity (crore): '+fmt(val)+'\\nVerify filings and assumptions before any decision.'
+    st.download_button('Download decision brief',memo,'decision_brief.txt')
 if page==pages[1]:
-    st.subheader('Financial contradiction engine');st.dataframe(flags,hide_index=True,use_container_width=True)
+    st.subheader('Explainable financial screening');st.dataframe(queue,hide_index=True,use_container_width=True)
+    st.metric('Weighted screening index',fmt(index,'%'));st.caption('Weighted coverage '+fmt(coverage_weight,'%')+'; unvalidated heuristic.')
+    st.subheader('Original contradiction rules');st.dataframe(flags,hide_index=True,use_container_width=True)
     valid=flags.Status.isin(['Flag','Clear']).sum(); hits=(flags.Status=='Flag').sum()
     st.metric('Unweighted contradiction rate',f'{100*hits/valid:.0f}%' if valid else 'N/A');st.caption(f'{valid} of {len(flags)} rules evaluable. Prototype rate, not validated FCI or fraud probability.')
 if page==pages[2]:
@@ -161,7 +202,7 @@ if page==pages[3]:
     else:st.warning('Insufficient or inconsistent current asset breakdown.')
     st.caption('Scenario assumptions only; not verified impairment. TACR and DIR require additional inputs.')
 if page==pages[4]:
-    keys=['Beneish M (proxy inputs)','Springate','Zmijewski','DSRI','GMI','AQI','SGI','DEPI','SGAI','LVGI','TATA'];st.dataframe(m[keys].T,use_container_width=True);st.caption('Screening models only. Beneish uses available Yahoo proxies; verify inputs against filings. Other course models are pending.')
+    keys=['Beneish M (proxy inputs)','Springate','Zmijewski','Altman Z double prime (book equity)','DSRI','GMI','AQI','SGI','DEPI','SGAI','LVGI','TATA'];st.dataframe(m[keys].T,use_container_width=True);st.caption('Screening models only. Beneish uses available Yahoo proxies; verify inputs against filings. Other course models are pending.')
 if page==pages[5]:
     st.subheader('Forensic valuation bridge');unit=1e7;st.caption('All amounts in crore of statement currency; user assumptions, not a fair value opinion.')
     e=st.number_input('Reported EBITDA',value=float(x.ebitda/unit) if pd.notna(x.ebitda) else 0.);adj=st.number_input('Reviewed EBITDA downward adjustment',min_value=0.,value=0.);mult=st.number_input('EV/EBITDA multiple',min_value=0.,value=8.);debt=st.number_input('Net debt',value=float((x.debt-x.cash)/unit) if pd.notna(x.debt-x.cash) else 0.);extra=st.number_input('Additional debt-like liabilities',min_value=0.,value=0.);ask=st.number_input('Seller asking price',min_value=0.,value=0.);val=(e-adj)*mult-debt-extra
@@ -170,7 +211,7 @@ if page==pages[5]:
 if page==pages[6]:
     for name,frame in [('Income statement',i),('Balance sheet',b),('Cash flow',c),('Mapped inputs',raw)]:
         with st.expander(name):st.dataframe(frame);st.download_button('Download '+name,frame.to_csv(),file_name=name+'.csv')
-    st.download_button('Download calculated ratios',m.to_csv(),'ratios.csv');st.download_button('Download investigation queue',flags.to_csv(index=False),'investigations.csv');st.info('Verify against annual reports. Audit opinions, transaction-level Benford, REM regressions, causal models and AI copilot are not implemented in this release.')
+    st.download_button('Download calculated ratios',m.to_csv(),'ratios.csv');st.download_button('Download investigation queue',queue.to_csv(index=False),'investigations.csv');st.info('Verify against annual reports. Audit opinions, transaction-level Benford, REM regressions, causal models and AI copilot are not implemented in this release.')
 if page==pages[7]:
     st.subheader('Cross-company ratio benchmarking')
     st.caption('Latest available annual period for each company; periods may differ. Dimensionless ratios only. Compare similar industries and accounting policies.')
