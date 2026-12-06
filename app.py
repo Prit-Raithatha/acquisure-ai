@@ -152,6 +152,17 @@ def contradiction_panel():
         with st.expander('Contradictions requiring missing evidence'):
             st.dataframe(unavailable,hide_index=True,use_container_width=True)
     st.caption('Contradictions are investigation signals, not proof of manipulation. Check reporting comparability.')
+def page_alerts(dimensions):
+    subset=queue[queue.Dimension.isin(dimensions)]
+    st.markdown('#### Alert centre')
+    for _,r in subset[subset.Status=='Review'].sort_values('Weight',ascending=False).iterrows():
+        st.error(r.Signal+' | '+r.Evidence+' | Action: '+r.Action)
+    missing=subset[subset.Status=='Unavailable']
+    if not missing.empty:
+        st.warning('Missing evidence: '+', '.join(missing.Signal))
+    if not subset.empty and (subset.Status=='No trigger').all():
+        st.success('No configured screening trigger in this section. Verify against filings.')
+    st.caption('Screening alerts are not findings of fraud or insolvency.')
 if page==pages[0]:
     st.header('Executive Decision Centre')
     valid=int(flags.Status.isin(['Flag','Clear']).sum());hits=int((flags.Status=='Flag').sum())
@@ -247,6 +258,7 @@ if page==pages[1]:
     valid=flags.Status.isin(['Flag','Clear']).sum(); hits=(flags.Status=='Flag').sum()
     st.metric('Unweighted contradiction rate',f'{100*hits/valid:.0f}%' if valid else 'N/A');st.caption(f'{valid} of {len(flags)} rules evaluable. Prototype rate, not validated FCI or fraud probability.')
 if page==pages[2]:
+    page_alerts(['Capital','Earnings'])
     with st.expander('ROIC calculation details',expanded=pd.isna(a['ROIC %'])):
         st.write(str(x.roic_diagnostic))
         st.dataframe(raw[['ebit','ebit_source','tax_rate','tax_source','nopat','ic','ic_source','roic_denominator','roic_diagnostic']],use_container_width=True)
@@ -255,24 +267,45 @@ if page==pages[2]:
         st.metric('Ending capital ROIC proxy','N/A' if pd.isna(proxy) else f'{proxy:.2f}%')
     k=st.selectbox('Explore a ratio',m.columns);st.line_chart(m[k]);st.dataframe(m.T,use_container_width=True);st.caption('Annual ratios use average balances where indicated by the engine; DPO uses cost of revenue as a proxy for purchases. Missing data stays missing.')
 if page==pages[3]:
+    page_alerts(['Liquidity'])
     st.subheader('Liquidity illusion detector');rw=st.slider('Receivable recoverability',0,100,80)/100;iw=st.slider('Inventory recoverability',0,100,40)/100;ow=st.slider('Other current asset recoverability',0,100,0)/100
     other=x.ca-x.cash-x.receivables-x.inventory
     if np.isfinite(other) and other>=0 and x.cl>0:
         recover=x.cash+rw*x.receivables+iw*x.inventory+ow*other;st.metric('Weighted current ratio',f'{recover/x.cl:.2f}');st.metric('Potential asset haircut (statement currency)',f'{x.ca-recover:,.0f}')
+        if recover<x.cl:st.error('Scenario alert: recoverable current assets fall below current liabilities. Review funding gap.')
     else:st.warning('Insufficient or inconsistent current asset breakdown.')
     st.caption('Scenario assumptions only; not verified impairment. TACR and DIR require additional inputs.')
 if page==pages[4]:
+    page_alerts(['Forensic','Earnings'])
     keys=['Beneish M (proxy inputs)','Springate','Zmijewski','Altman Z double prime (book equity)','DSRI','GMI','AQI','SGI','DEPI','SGAI','LVGI','TATA'];st.dataframe(m[keys].T,use_container_width=True);st.caption('Screening models only. Beneish uses available Yahoo proxies; verify inputs against filings. Other course models are pending.')
 if page==pages[5]:
+    page_alerts(['Debt','Capital'])
     st.subheader('Forensic valuation bridge');unit=1e7;st.caption('All amounts in crore of statement currency; user assumptions, not a fair value opinion.')
     e=st.number_input('Reported EBITDA',value=float(x.ebitda/unit) if pd.notna(x.ebitda) else 0.);adj=st.number_input('Reviewed EBITDA downward adjustment',min_value=0.,value=0.);mult=st.number_input('EV/EBITDA multiple',min_value=0.,value=8.);debt=st.number_input('Net debt',value=float((x.debt-x.cash)/unit) if pd.notna(x.debt-x.cash) else 0.);extra=st.number_input('Additional debt-like liabilities',min_value=0.,value=0.);ask=st.number_input('Seller asking price',min_value=0.,value=0.);val=(e-adj)*mult-debt-extra
-    st.metric('Scenario equity value',f'{val:,.2f}');st.metric('Asking price less scenario value',f'{ask-val:,.2f}');st.caption('Check all prefilled inputs; missing values default to editable zero in this simulator only. Avoid double counting liabilities.')
+    st.metric('Scenario equity value',f'{val:,.2f}');st.metric('Asking price less scenario value',f'{ask-val:,.2f}')
+    if ask>0 and ask>val:st.warning('Seller asking price exceeds scenario equity value; review assumptions and negotiate if supported.')
+    if e-adj<=0:st.error('Adjusted EBITDA is nonpositive; EBITDA multiple valuation is not meaningful.')
+    if pd.isna(x.ebitda) or pd.isna(x.debt-x.cash):st.warning('Source valuation inputs missing; confirm editable inputs before relying on outputs.');st.caption('Check all prefilled inputs; missing values default to editable zero in this simulator only. Avoid double counting liabilities.')
     st.subheader('Debt sizing');cfads=st.number_input('Annual projected CFADS',min_value=0.,value=0.);existing=st.number_input('Annual existing debt service',min_value=0.,value=0.);rate=st.slider('Interest %',1.,25.,10.)/100;years=st.slider('Years',1,20,5);target=st.number_input('Target DSCR',min_value=1.,value=1.5);stress=st.slider('CFADS reduction %',0,80,20)/100;capacity=max(0,cfads*(1-stress)/target-existing)*(1-(1+rate)**-years)/rate;st.metric('Indicative additional debt capacity',f'{capacity:,.2f}')
+    if cfads<=0:st.warning('Enter projected CFADS before interpreting financing capacity.')
+    elif cfads*(1-stress)<target*existing:st.error('Stressed CFADS cannot support existing debt service at target DSCR.')
 if page==pages[6]:
+    st.markdown('#### Evidence quality alerts')
+    if errors:
+        for error in errors:st.warning(error)
+    missing=raw.select_dtypes(include='number').iloc[-1].isna()
+    if missing.any():st.warning('Missing mapped inputs: '+', '.join(missing[missing].index))
+    if not errors and not missing.any():st.success('No missing latest-period numeric mapped inputs detected; source accuracy still requires verification.')
+    if 'proxy' in str(x.ic_source).lower() or 'proxy' in str(x.ebit_source).lower():st.warning('ROIC uses proxy inputs: '+str(x.ic_source)+'; '+str(x.ebit_source))
+    if 'assumption' in str(x.tax_source).lower():st.warning('ROIC uses an analyst tax assumption.')
+    st.info('Yahoo Finance is a secondary source. Reconcile figures with audited filings and verify audit opinions separately.')
     for name,frame in [('Income statement',i),('Balance sheet',b),('Cash flow',c),('Mapped inputs',raw)]:
         with st.expander(name):st.dataframe(frame);st.download_button('Download '+name,frame.to_csv(),file_name=name+'.csv')
     st.download_button('Download calculated ratios',m.to_csv(),'ratios.csv');st.download_button('Download investigation queue',queue.to_csv(index=False),'investigations.csv');st.info('Verify against annual reports. Audit opinions, transaction-level Benford, REM regressions, causal models and AI copilot are not implemented in this release.')
 if page==pages[7]:
+    st.markdown('#### Benchmarking alerts')
+    if not selected_peers:st.warning('No peers selected. Relative performance cannot be assessed.')
+    st.info('Compare fiscal dates, business models and accounting policies before interpreting peer gaps.')
     st.subheader('Cross-company ratio benchmarking')
     st.caption('Latest available annual period for each company; periods may differ. Dimensionless ratios only. Compare similar industries and accounting policies.')
     keys=['Current ratio','OCF ratio','Cash conversion %','Sloan %','ROE %','ROIC %','ROIIC %','CCC days','Debt/equity','Interest coverage','Springate','Zmijewski']
@@ -286,6 +319,17 @@ if page==pages[7]:
             st.warning(ticker+': unavailable or financial institution; excluded.');continue
         rows.append({'Ticker':ticker,'Fiscal period':str(pm.index[-1].date()),**pm.iloc[-1][keys].to_dict()})
     comparison=pd.DataFrame(rows).set_index('Ticker')
+    if len(comparison)>1:
+        if comparison['Fiscal period'].nunique()>1:st.warning('Peer fiscal periods differ; comparisons may be affected by timing.')
+        for k,lower in [('ROIC %',True),('Interest coverage',True),('Cash conversion %',True),('Net debt/EBITDA',False)]:
+            peers_valid=comparison[k].iloc[1:].dropna()
+            target_value=comparison[k].iloc[0]
+            if pd.notna(target_value) and len(peers_valid)>=2:
+                median=peers_valid.median()
+                if (target_value<median if lower else target_value>median):
+                    st.warning(f'{k}: target {target_value:.2f} vs selected peer median {median:.2f}. Investigate relative weakness; not an industry benchmark.')
+        if comparison[keys].isna().any().any():st.warning('Some peer ratios are unavailable; review coverage before drawing conclusions.')
+
     st.dataframe(comparison,use_container_width=True)
     metric=st.selectbox('Compare metric',keys,key='peer_metric')
     st.bar_chart(comparison[metric].dropna())
