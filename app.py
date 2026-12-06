@@ -3,16 +3,29 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 from datetime import datetime,timezone
+from html import escape
 from engine import calculate,contradictions
 from decision import enrich,screen,summary,scenario
 st.set_page_config(page_title='AcquiSure AI',page_icon='🔎',layout='wide')
 st.markdown("""<style>
 .block-container {padding-top:2rem;max-width:1500px;}
+[data-testid="stSidebar"] {background:#12243d;}
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] {color:#e8f1ff;}
+[data-testid="stMetric"] {border-top:3px solid #38bdf8 !important;}
+[data-testid="stHorizontalBlock"] > div:nth-child(2) [data-testid="stMetric"] {border-top-color:#a78bfa !important;}
+[data-testid="stHorizontalBlock"] > div:nth-child(3) [data-testid="stMetric"] {border-top-color:#2dd4bf !important;}
+[data-testid="stHorizontalBlock"] > div:nth-child(4) [data-testid="stMetric"] {border-top-color:#fbbf24 !important;}
+div.stButton > button {border-radius:10px;min-height:44px;font-weight:600;}
+div.stButton > button:hover {border-color:#38bdf8;color:#38bdf8;}
+.acq-banner {background:linear-gradient(115deg,#164e63,#1e3a8a 60%,#5b21b6);padding:22px 25px;border-radius:16px;color:#fff;margin-bottom:16px;}
+.acq-banner h2 {color:#fff;margin:0;font-size:1.8rem;}
+.acq-banner p {color:#e0e7ff;margin:5px 0 0;}
+.acq-section {border-left:5px solid var(--accent);padding:8px 12px;border-radius:5px;background:rgba(128,150,180,.08);font-weight:700;margin-bottom:8px;}
 [data-testid="stMetric"] {background:rgba(120,145,160,.07);border:1px solid rgba(140,160,180,.23);border-radius:12px;padding:12px;}
 [data-testid="stMetricValue"] {font-size:1.65rem;}
 h1,h2,h3 {letter-spacing:-.025em;}
 </style>""",unsafe_allow_html=True)
-st.title('AcquiSure AI | Acquisition intelligence')
+st.markdown('<div class="acq-banner"><h2>AcquiSure AI</h2><p>ACQUISITION INTELLIGENCE TERMINAL · Financial reality, forensic evidence &amp; deal strategy</p></div>',unsafe_allow_html=True)
 st.caption('M&A due diligence • Ratio-driven forensic screening • Educational research')
 @st.cache_data(ttl=900,show_spinner=False)
 def load(symbol):
@@ -36,15 +49,23 @@ def choose_company(label,key):
     if not results:st.info('No listed equities found. Try a different name or enter a ticker.');return ''
     options={q['symbol']:f"{q.get('longname') or q.get('shortname') or q['symbol']} — {q['symbol']} ({q.get('exchDisp') or q.get('exchange','')})" for q in results}
     return st.selectbox('Select '+label.lower(),list(options),format_func=options.get,index=None,placeholder='Choose a search result',key=key+'_result') or ''
+pages=['Executive Decision Centre','Contradictions','Ratio explorer','Liquidity lab','Forensic scores','Deal simulator','Evidence & exports','Peer comparison']
+icons=['🏠','🚨','📊','💧','🔎','💰','📁','🏢']
+def navigate(name):
+    st.session_state['navigation']=name
 with st.sidebar:
     st.header('Research workspace')
+    if st.session_state.pop('reset_navigation',False):st.session_state['navigation']=pages[0]
+    st.radio('Go to page',pages,key='navigation',format_func=lambda p:icons[pages.index(p)]+'  '+p)
+    st.divider()
     candidate=choose_company('Acquisition target','target')
     if st.button('Analyse selected company',disabled=not candidate,type='primary'):
         if candidate!=st.session_state.get('active_symbol'):
             for k in list(st.session_state):
                 if k.startswith('deal_'):del st.session_state[k]
         st.session_state['active_symbol']=candidate
-        st.session_state['navigation']='Executive Decision Centre'
+        st.session_state['reset_navigation']=True
+        st.rerun()
     symbol=st.session_state.get('active_symbol','')
     if symbol:st.caption('Active target: '+symbol)
     st.divider()
@@ -84,17 +105,21 @@ m=enrich(raw,m)
 a=m.iloc[-1]; x=raw.iloc[-1]; flags=contradictions(raw,m)
 queue=screen(raw,m)
 index,coverage_weight=summary(queue)
-pages=['Executive Decision Centre','Contradictions','Ratio explorer','Liquidity lab','Forensic scores','Deal simulator','Evidence & exports','Peer comparison']
-def navigate(name):
-    st.session_state['navigation']=name
-with st.sidebar:
-    st.divider()
-    page=st.radio('Navigate',pages,key='navigation')
+page=st.session_state['navigation']
+st.caption('Workspace / '+page+'  ·  '+symbol)
+def navigation_bar(prefix):
+    cols=st.columns(4)
+    for j,p in enumerate(pages):
+        with cols[j%4]:
+            st.button(icons[j]+' '+p,key=prefix+str(j),on_click=navigate,args=(p,),type='primary' if p==page else 'secondary',use_container_width=True)
+navigation_bar('topnav')
+st.divider()
 restructure=symbol in ('TMPV.NS','TMPV.BO','TATAMOTORS.NS','TATAMOTORS.BO')
 if restructure:
     st.warning('Corporate restructuring: verify comparable reporting periods against filings before interpreting historical trends.')
 def fmt(v,suffix='',scale=1):
-    return f'{v/scale:,.2f}{suffix}' if pd.notna(v) and np.isfinite(v) else 'N/A'
+    try:return f'{float(v)/scale:,.2f}{suffix}' if pd.notna(v) and np.isfinite(float(v)) else 'N/A'
+    except (ValueError,TypeError):return 'N/A'
 def delta(k):
     if len(m)<2 or not np.isfinite(a[k]) or not np.isfinite(m.iloc[-2][k]):return None
     return f'{a[k]-m.iloc[-2][k]:+.2f} vs prior FY'
@@ -119,6 +144,10 @@ if page==pages[0]:
     if not top.empty:
         st.markdown('**Top decision drivers**')
         for _,r in top.head(3).iterrows():st.write('• '+r.Signal+' — '+r.Action)
+    st.subheader('Risk map | where to investigate')
+    st.caption('Red = review trigger · Teal = no trigger · Grey = unavailable. No trigger does not establish safety.')
+    risk=queue.groupby(['Dimension','Status']).size().unstack(fill_value=0).reindex(columns=['Review','No trigger','Unavailable'],fill_value=0)
+    st.bar_chart(risk,color=['#ef6461','#2dd4bf','#94a3b8'],horizontal=True,stack=True)
     st.subheader('Financial snapshot')
     currency=str(info.get('financialCurrency') or 'Unverified')
     st.caption('Amounts in millions of '+currency+'; latest available annual period.')
@@ -130,7 +159,8 @@ if page==pages[0]:
     for j,(group,metrics) in enumerate(groups.items()):
         with cols[j%2]:
             with st.container(border=True):
-                st.markdown('**'+group+'**')
+                accent=['#a78bfa','#38bdf8','#2dd4bf','#fbbf24'][j]
+                st.markdown(f'<div class="acq-section" style="--accent:{accent}">{escape(group)}</div>',unsafe_allow_html=True)
                 records=[]
                 for k in metrics:
                     v=a[k]; prior=m.iloc[-2][k] if len(m)>1 else np.nan
@@ -140,11 +170,11 @@ if page==pages[0]:
     left,right=st.columns(2)
     with left:
         st.subheader('Earnings versus cash')
-        st.line_chart(raw[['pat','cfo']].rename(columns={'pat':'Net income','cfo':'Operating cash flow'})/1e6)
+        st.line_chart(raw[['pat','cfo']].rename(columns={'pat':'Net income','cfo':'Operating cash flow'})/1e6,color=['#a78bfa','#2dd4bf'])
         st.caption('Millions of '+currency)
     with right:
         st.subheader('Growth and operating returns')
-        st.line_chart(m[['Net margin %','ROIC %','Revenue growth %']])
+        st.line_chart(m[['Net margin %','ROIC %','Revenue growth %']],color=['#38bdf8','#2dd4bf','#fbbf24'])
         st.caption('Annual percentages; missing observations remain missing.')
     st.subheader('Priority investigation queue')
     st.dataframe(queue.sort_values(['Status','Weight'],key=lambda v:v.map({'Review':0,'Unavailable':1,'No trigger':2}) if v.name=='Status' else -v),hide_index=True,use_container_width=True)
@@ -230,3 +260,8 @@ if page==pages[7]:
     metric=st.selectbox('Compare metric',keys,key='peer_metric')
     st.bar_chart(comparison[metric].dropna())
     st.download_button('Download peer comparison',comparison.to_csv(),'peer_comparison.csv')
+
+
+st.divider()
+st.caption('QUICK NAVIGATION · Your selected company stays active across pages.')
+navigation_bar('bottomnav')
