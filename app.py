@@ -63,47 +63,115 @@ with st.spinner('Retrieving reported financials and market history…'):
     i,b,c,h,info,errors,stamp=load(symbol)
 st.caption('Retrieved UTC: '+stamp+' | Market data may be delayed; annual statements are not live.')
 for e in errors:st.warning(e)
-if not h.empty:st.line_chart(h['Close']);st.caption('Daily closing prices • '+str(h.index[-1]))
+
 raw,m=calculate(i,b,c,tax_assumption)
 if m.empty:st.error('No aligned annual statements available. Try another ticker or refresh later. No synthetic fallback is used.');st.stop()
 if info.get('sector')=='Financial Services':st.warning('Models are not designed for financial institutions.');st.stop()
 st.subheader(info.get('longName',symbol));st.caption('Financial currency: '+str(info.get('financialCurrency','Unverified'))+' | Fiscal period: '+str(m.index[-1].date()))
 a=m.iloc[-1]; x=raw.iloc[-1]; flags=contradictions(raw,m)
-for col,k in zip(st.columns(4),['Current ratio','Cash conversion %','ROIC %','Sloan %']):col.metric(k,'N/A' if pd.isna(a[k]) else f'{a[k]:.2f}')
-if symbol in ('TMPV.NS','TMPV.BO','TATAMOTORS.NS','TATAMOTORS.BO'):
-    st.warning('Corporate restructuring: verify the reporting perimeter and comparable periods against company filings before interpreting ROIC or ROIIC.')
-with st.expander('ROIC calculation details',expanded=pd.isna(a['ROIC %'])):
-    st.write(str(x.roic_diagnostic))
-    st.dataframe(raw[['ebit','ebit_source','tax_rate','tax_source','nopat','ic','ic_source','roic_denominator','roic_diagnostic']],use_container_width=True)
-    st.caption('ROIC = NOPAT / average invested capital. Ending capital proxy is separately labelled and is not substituted for average-capital ROIC. Tax assumptions are optional and not reported facts.')
-    proxy=a['ROIC ending capital proxy %']
-    st.metric('Ending capital ROIC proxy','N/A' if pd.isna(proxy) else f'{proxy:.2f}%')
-tabs=st.tabs(['Contradictions','Ratio explorer','Liquidity lab','Forensic scores','Deal simulator','Evidence & exports','Peer comparison'])
-with tabs[0]:
+pages=['Executive Decision Centre','Contradictions','Ratio explorer','Liquidity lab','Forensic scores','Deal simulator','Evidence & exports','Peer comparison']
+def navigate(name):
+    st.session_state['navigation']=name
+with st.sidebar:
+    st.divider()
+    page=st.radio('Navigate',pages,key='navigation')
+restructure=symbol in ('TMPV.NS','TMPV.BO','TATAMOTORS.NS','TATAMOTORS.BO')
+if restructure:
+    st.warning('Corporate restructuring: verify comparable reporting periods against filings before interpreting historical trends.')
+def fmt(v,suffix='',scale=1):
+    return f'{v/scale:,.2f}{suffix}' if pd.notna(v) and np.isfinite(v) else 'N/A'
+def delta(k):
+    if len(m)<2 or not np.isfinite(a[k]) or not np.isfinite(m.iloc[-2][k]):return None
+    return f'{a[k]-m.iloc[-2][k]:+.2f} vs prior FY'
+def jump(label,destination):
+    st.button(label,on_click=navigate,args=(destination,),use_container_width=True,key='jump_'+destination)
+if page==pages[0]:
+    st.header('Executive Decision Centre')
+    valid=int(flags.Status.isin(['Flag','Clear']).sum());hits=int((flags.Status=='Flag').sum())
+    keys=['Current ratio','Cash conversion %','ROIC %','Sloan %','Interest coverage','Net debt/EBITDA','Springate','Zmijewski']
+    coverage=int(a[keys].notna().sum())
+    if hits or restructure:
+        st.warning('Decision gate: enhanced due diligence before valuation or approval.')
+    elif valid<len(flags) or valid==0 or coverage<len(keys):
+        st.warning('Decision gate: obtain missing evidence before proceeding.')
+    else:
+        st.success('Decision gate: proceed to detailed diligence. No clearance or acquisition approval is implied.')
+    st.caption('Rule-based triage, not a validated risk score, fraud finding or investment recommendation.')
+    for col,(label,value) in zip(st.columns(4),[('Contradictions',f'{hits}/{valid}' if valid else 'N/A'),('Core ratio coverage',f'{coverage}/{len(keys)}'),('Revenue growth',fmt(a['Revenue growth %'],'%')),('ROIC',fmt(a['ROIC %'],'%'))]):col.metric(label,value)
+    st.subheader('Financial snapshot')
+    currency=info.get('financialCurrency','Unverified')
+    st.caption('Amounts in millions of '+currency+'; latest available annual period.')
+    for col,(label,v) in zip(st.columns(4),[('Revenue',x.revenue),('EBITDA',x.ebitda),('Net income',x.pat),('Operating cash flow',x.cfo)]):col.metric(label,fmt(v,scale=1e6))
+    for col,(label,v) in zip(st.columns(4),[('Free cash flow',a['FCF']),('Total debt',x.debt),('Cash & short-term investments',x.cash),('Net debt proxy',x.debt-x.cash)]):col.metric(label,fmt(v,scale=1e6))
+    st.subheader('Financial health | ratio scorecard')
+    groups={'Profitability & returns':['Net margin %','ROE %','ROIC %','ROIIC %'],'Liquidity & working capital':['Current ratio','Quick ratio','OCF ratio','CCC days'],'Earnings quality':['CFO/PAT','Cash conversion %','Sloan %','BS accrual %'],'Debt & forensic risk':['Debt/equity','Interest coverage','Net debt/EBITDA','Beneish M (proxy inputs)','Springate','Zmijewski']}
+    cols=st.columns(2)
+    for j,(group,metrics) in enumerate(groups.items()):
+        with cols[j%2]:
+            with st.container(border=True):
+                st.markdown('**'+group+'**')
+                records=[]
+                for k in metrics:
+                    v=a[k]; prior=m.iloc[-2][k] if len(m)>1 else np.nan
+                    records.append({'Metric':k,'Latest':fmt(v),'Prior FY':fmt(prior),'Change':fmt(v-prior) if pd.notna(v) and pd.notna(prior) else 'N/A'})
+                st.dataframe(pd.DataFrame(records),hide_index=True,use_container_width=True)
+    st.caption('Changes are arithmetic differences, not automatically good or bad. Forensic scores are screening proxies; validate against filings.')
+    left,right=st.columns(2)
+    with left:
+        st.subheader('Earnings versus cash')
+        st.line_chart(raw[['pat','cfo']].rename(columns={'pat':'Net income','cfo':'Operating cash flow'})/1e6)
+        st.caption('Millions of '+currency)
+    with right:
+        st.subheader('Growth and operating returns')
+        st.line_chart(m[['Net margin %','ROIC %','Revenue growth %']])
+        st.caption('Annual percentages; missing observations remain missing.')
+    st.subheader('Priority investigation queue')
+    if flags.empty:st.info('Insufficient historical data to evaluate contradictions.')
+    else:st.dataframe(flags.sort_values('Status',key=lambda v:v.map({'Flag':0,'Unavailable':1,'Clear':2})),hide_index=True,use_container_width=True)
+    if pd.isna(a['ROIC %']):st.info('ROIC unavailable: '+str(x.roic_diagnostic)+' | Ending capital proxy: '+fmt(a['ROIC ending capital proxy %'],'%'))
+    with st.expander('Market price history'):
+        if not h.empty:st.line_chart(h['Close']);st.caption('Daily closing prices • '+str(h.index[-1]))
+        else:st.info('Market history unavailable.')
+    st.subheader('Deal readiness')
+    st.write('Before a binding offer, reconcile flagged accounts, verify audited statements and reporting perimeter, assess debt-like items, and model acquisition price and financing.')
+    st.caption('Valuation and debt capacity require analyst assumptions; no default transaction price is presented as a recommendation.')
+    st.subheader('Explore the evidence')
+    destinations=[('Investigate contradictions','Contradictions'),('Explore all ratios','Ratio explorer'),('Stress-test liquidity','Liquidity lab'),('Review forensic models','Forensic scores'),('Model acquisition','Deal simulator'),('Inspect source statements','Evidence & exports'),('Compare peers','Peer comparison')]
+    cols=st.columns(3)
+    for j,(label,dest) in enumerate(destinations):
+        with cols[j%3]:jump(label,dest)
+    st.download_button('Download executive ratio snapshot',m.tail(2).T.to_csv(),'executive_ratios.csv')
+if page==pages[1]:
     st.subheader('Financial contradiction engine');st.dataframe(flags,hide_index=True,use_container_width=True)
     valid=flags.Status.isin(['Flag','Clear']).sum(); hits=(flags.Status=='Flag').sum()
     st.metric('Unweighted contradiction rate',f'{100*hits/valid:.0f}%' if valid else 'N/A');st.caption(f'{valid} of {len(flags)} rules evaluable. Prototype rate, not validated FCI or fraud probability.')
-with tabs[1]:
+if page==pages[2]:
+    with st.expander('ROIC calculation details',expanded=pd.isna(a['ROIC %'])):
+        st.write(str(x.roic_diagnostic))
+        st.dataframe(raw[['ebit','ebit_source','tax_rate','tax_source','nopat','ic','ic_source','roic_denominator','roic_diagnostic']],use_container_width=True)
+        st.caption('ROIC = NOPAT / average invested capital. Ending capital proxy is separately labelled and is not substituted for average-capital ROIC. Tax assumptions are optional and not reported facts.')
+        proxy=a['ROIC ending capital proxy %']
+        st.metric('Ending capital ROIC proxy','N/A' if pd.isna(proxy) else f'{proxy:.2f}%')
     k=st.selectbox('Explore a ratio',m.columns);st.line_chart(m[k]);st.dataframe(m.T,use_container_width=True);st.caption('Annual ratios use average balances where indicated by the engine; DPO uses cost of revenue as a proxy for purchases. Missing data stays missing.')
-with tabs[2]:
+if page==pages[3]:
     st.subheader('Liquidity illusion detector');rw=st.slider('Receivable recoverability',0,100,80)/100;iw=st.slider('Inventory recoverability',0,100,40)/100;ow=st.slider('Other current asset recoverability',0,100,0)/100
     other=x.ca-x.cash-x.receivables-x.inventory
     if np.isfinite(other) and other>=0 and x.cl>0:
         recover=x.cash+rw*x.receivables+iw*x.inventory+ow*other;st.metric('Weighted current ratio',f'{recover/x.cl:.2f}');st.metric('Potential asset haircut (statement currency)',f'{x.ca-recover:,.0f}')
     else:st.warning('Insufficient or inconsistent current asset breakdown.')
     st.caption('Scenario assumptions only; not verified impairment. TACR and DIR require additional inputs.')
-with tabs[3]:
+if page==pages[4]:
     keys=['Beneish M (proxy inputs)','Springate','Zmijewski','DSRI','GMI','AQI','SGI','DEPI','SGAI','LVGI','TATA'];st.dataframe(m[keys].T,use_container_width=True);st.caption('Screening models only. Beneish uses available Yahoo proxies; verify inputs against filings. Other course models are pending.')
-with tabs[4]:
+if page==pages[5]:
     st.subheader('Forensic valuation bridge');unit=1e7;st.caption('All amounts in crore of statement currency; user assumptions, not a fair value opinion.')
     e=st.number_input('Reported EBITDA',value=float(x.ebitda/unit) if pd.notna(x.ebitda) else 0.);adj=st.number_input('Reviewed EBITDA downward adjustment',min_value=0.,value=0.);mult=st.number_input('EV/EBITDA multiple',min_value=0.,value=8.);debt=st.number_input('Net debt',value=float((x.debt-x.cash)/unit) if pd.notna(x.debt-x.cash) else 0.);extra=st.number_input('Additional debt-like liabilities',min_value=0.,value=0.);ask=st.number_input('Seller asking price',min_value=0.,value=0.);val=(e-adj)*mult-debt-extra
     st.metric('Scenario equity value',f'{val:,.2f}');st.metric('Asking price less scenario value',f'{ask-val:,.2f}');st.caption('Check all prefilled inputs; missing values default to editable zero in this simulator only. Avoid double counting liabilities.')
     st.subheader('Debt sizing');cfads=st.number_input('Annual projected CFADS',min_value=0.,value=0.);existing=st.number_input('Annual existing debt service',min_value=0.,value=0.);rate=st.slider('Interest %',1.,25.,10.)/100;years=st.slider('Years',1,20,5);target=st.number_input('Target DSCR',min_value=1.,value=1.5);stress=st.slider('CFADS reduction %',0,80,20)/100;capacity=max(0,cfads*(1-stress)/target-existing)*(1-(1+rate)**-years)/rate;st.metric('Indicative additional debt capacity',f'{capacity:,.2f}')
-with tabs[5]:
+if page==pages[6]:
     for name,frame in [('Income statement',i),('Balance sheet',b),('Cash flow',c),('Mapped inputs',raw)]:
         with st.expander(name):st.dataframe(frame);st.download_button('Download '+name,frame.to_csv(),file_name=name+'.csv')
     st.download_button('Download calculated ratios',m.to_csv(),'ratios.csv');st.download_button('Download investigation queue',flags.to_csv(index=False),'investigations.csv');st.info('Verify against annual reports. Audit opinions, transaction-level Benford, REM regressions, causal models and AI copilot are not implemented in this release.')
-with tabs[6]:
+if page==pages[7]:
     st.subheader('Cross-company ratio benchmarking')
     st.caption('Latest available annual period for each company; periods may differ. Dimensionless ratios only. Compare similar industries and accounting policies.')
     keys=['Current ratio','OCF ratio','Cash conversion %','Sloan %','ROE %','ROIC %','ROIIC %','CCC days','Debt/equity','Interest coverage','Springate','Zmijewski']
