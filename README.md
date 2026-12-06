@@ -1,0 +1,4 @@
+# AcquiSure AI — v0.2
+Educational M&A due diligence prototype. Run pip install -r requirements.txt then streamlit run app.py. Deploy at https://share.streamlit.io/ using app.py. Review Yahoo data terms before public deployment; use private access or a licensed source where necessary. Yahoo is unofficial, may rate-limit, and annual financials may be incomplete. No guaranteed real-time quotes. No synthetic fallback. Financial calculations use annual aligned dates; verify mappings, currency and model applicability against filings. The contradiction engine is deterministic, not an LLM. Advanced course models, full FCI, audit extraction and AI integration remain planned. Not investment advice.
+
+Company selection: search Yahoo Finance by company name or enter any supported equity ticker. Add peers by search or comma-separated tickers. Peer comparison uses latest available annual ratios and shows fiscal dates. Live search has not been verified in this environment.
